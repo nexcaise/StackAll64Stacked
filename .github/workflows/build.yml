@@ -1,0 +1,94 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+  release:
+    types: [published]
+# Cegah dua release sekaligus membuat resource ganda.
+concurrency: nexcaise-${{ github.event_name }}-${{ github.event_name != 'release' && github.ref || 'publish' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup NDK r28c
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+          add-to-path: false
+
+      - name: Build
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          cmake -B build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target StackAll64Stacked -j4
+
+      # manifest.json dan .so harus ada di root .mcmod (tanpa folder).
+      - name: Package .mcmod
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p out
+          if [ -n "$TAG" ]; then
+            jq --arg v "${TAG#v}" '.version = $v' manifest.json > out/manifest.json
+          else
+            cp manifest.json out/manifest.json
+          fi
+          cp build/libStackAll64Stacked.so out/
+          (cd out && zip ../StackAll64Stacked.mcmod manifest.json libStackAll64Stacked.so)
+          unzip -l StackAll64Stacked.mcmod
+
+      - name: Upload ke NexCaise Resources
+        if: github.event_name == 'release'
+        env:
+          API_URL: ${{ vars.NEXCAISE_API_URL }}
+          MOD_ID: ${{ vars.NEXCAISE_MOD_ID }} # opsional
+          TITLE: Stack All 64 Stacked
+          SUMMARY: Every item stacks up to 64 in Minecraft Bedrock on Android.
+          GAME_VERSION: ${{ vars.NEXCAISE_GAME_VERSION }}
+          NEXCAISE_API_KEY: ${{ secrets.NEXCAISE_API_KEY }}
+          TAG: ${{ github.event.release.tag_name }}
+          CHANGELOG: ${{ github.event.release.body }}
+          RELEASE_TYPE: ${{ github.event.release.prerelease && 'beta' || 'release' }}
+        run: |
+          : "${API_URL:?variable NEXCAISE_API_URL belum diisi}"
+          : "${GAME_VERSION:?variable NEXCAISE_GAME_VERSION belum diisi}"
+          : "${NEXCAISE_API_KEY:?secret NEXCAISE_API_KEY belum diisi}"
+          VERSION="${TAG#v}"
+
+          API="${API_URL%/}/api/mods"
+          AUTH="Authorization: Bearer $NEXCAISE_API_KEY"
+
+          # Cari resource milik sendiri dengan judul yang sama.
+          if [ -z "$MOD_ID" ]; then
+            MINE=$(curl --fail-with-body -sS -H "$AUTH" "$API/mine")
+            MOD_ID=$(echo "$MINE" | jq -r --arg t "$TITLE" \
+              'first(.mods[] | select(.title == $t and .category == "mods") | .id) // empty')
+          fi
+
+          FIELDS=(
+            --form-string "version=$VERSION"
+            --form-string "gameVersions=$GAME_VERSION"
+            --form-string "releaseType=$RELEASE_TYPE"
+            --form-string "changelog=$CHANGELOG"
+            -F "file=@StackAll64Stacked.mcmod"
+          )
+
+          if [ -n "$MOD_ID" ]; then
+            echo "Menambah versi ke resource $MOD_ID"
+            curl --fail-with-body -X POST "$API/$MOD_ID/files" -H "$AUTH" "${FIELDS[@]}"
+          else
+            echo "Resource belum ada, membuat baru"
+            curl --fail-with-body -X POST "$API" -H "$AUTH" \
+              --form-string "title=$TITLE" \
+              --form-string "summary=$SUMMARY" \
+              --form-string "category=mods" \
+              --form-string "side=client" \
+              --form-string "platforms=android" \
+              "${FIELDS[@]}"
+          fi

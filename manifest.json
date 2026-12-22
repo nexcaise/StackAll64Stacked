@@ -1,0 +1,12 @@
+{
+  "id": "stackall64stacked",
+  "name": "StackAll64Stacked",
+  "author": "TheRealBatu",
+  "version": "1.0.3",
+  "description": "Every item stacks up to 64. Minecraft 1.26.71 ARM64.",
+  "type": "preload-native",
+  "entry": "libStackAll64Stacked.so",
+  "minecraft_versions": [
+    "1.26.71*"
+  ]
+}
